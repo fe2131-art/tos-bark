@@ -1,0 +1,156 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Official Bark Server image
+    # (finab/bark-server on Docker
+    # Hub, the Bark project's own
+    # image), version-pinned to
+    # the v2.4.0 tag for amd64 and
+    # arm64 (verified from the
+    # Docker Hub API), not latest.
+    # The image is bundled
+    # unmodified. Bark Server is
+    # MIT licensed and the Bark
+    # name belongs to its owner
+    # (see the .lang, disclosed in
+    # all 26 languages). It is an
+    # iOS push notification server
+    # for the Bark iPhone app in
+    # one container on this one
+    # port. No external database
+    # is used: device keys live in
+    # the embedded bbolt store in
+    # the TOS data folder (below).
+    image: finab/bark-server:v2.4.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "0:0"
+    # The TOS data folder is
+    # mounted at /data, the
+    # image's own volume path: it
+    # holds the device-key store
+    # and basic-auth-credentials
+    # .txt (the generated
+    # first-start basic-auth
+    # credentials, see below). An
+    # empty data folder is safe:
+    # first start initializes
+    # everything (verified live).
+    # BACK UP the data folder and
+    # keep it private: anyone who
+    # can read it can read every
+    # registered device key and
+    # the basic-auth credentials.
+    # Deleting the app data folder
+    # deletes all data.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # HTTP API port only (8080
+    # inside the container): the
+    # Bark iPhone app and push
+    # clients connect to
+    # <NAS>:18310. The HTTP API
+    # is unencrypted: use it only
+    # on a trusted LAN and never
+    # expose it to the internet
+    # (see the .lang, disclosed in
+    # all 26 languages).
+    ports:
+      - "18310:8080"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+    # user: "0:0" is DELIBERATE:
+    # the wrapper
+    # must start as root to chown
+    # the TOS data folder and
+    # generate the basic-auth
+    # credentials, then it drops
+    # privileges with setpriv and
+    # the server runs as
+    # unprivileged user 1000,
+    # never as root. This root
+    # exemption is disclosed in
+    # the .lang in all 26
+    # languages and in the
+    # submission Remarks.
+    # No credential is packaged.
+    # On first start the wrapper
+    # generates a random basic-
+    # auth password (username
+    # barkadmin) into
+    # basic-auth-credentials.txt
+    # in the TOS data folder
+    # (mode 600) and enables
+    # upstream basic auth: push
+    # and info requests without
+    # it are rejected (verified
+    # live), while /ping,
+    # /healthz and device
+    # registration stay open, so
+    # anyone on the LAN can
+    # register their own device;
+    # there is no registration
+    # limit (disclosed in the
+    # .lang). Sending a
+    # notification needs both the
+    # basic-auth credentials and
+    # the device key. The
+    # password is not printed to
+    # the container log (verified
+    # live). Keep
+    # basic-auth-credentials.txt
+    # safe: deleting it does not
+    # reset the password, it only
+    # loses the record of it.
+    # Third-party API disclosure:
+    # notifications are relayed
+    # through Apple Push
+    # Notification service (APNs):
+    # the notification title and
+    # body and the device token
+    # are sent to Apple so the
+    # iPhone can receive them; no
+    # analytics or telemetry is
+    # sent. This is disclosed in
+    # the .lang in all 26
+    # languages.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        ln -sf "/usr/share/zoneinfo/${TZ:-Asia/Shanghai}" /etc/localtime
+        echo "${TZ:-Asia/Shanghai}" > /etc/timezone
+        mkdir -p /data
+        if [ ! -f /data/basic-auth-credentials.txt ]; then
+          umask 077
+          PW=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          printf 'username=barkadmin\npassword=%s\n' "$PW" > /data/basic-auth-credentials.txt
+          chmod 600 /data/basic-auth-credentials.txt
+          unset PW
+        fi
+        chown -R 1000:1000 /data
+        BARK_SERVER_BASIC_AUTH_USER=barkadmin
+        BARK_SERVER_BASIC_AUTH_PASSWORD=$(sed -n 's/^password=//p' /data/basic-auth-credentials.txt)
+        export BARK_SERVER_BASIC_AUTH_USER BARK_SERVER_BASIC_AUTH_PASSWORD
+        exec setpriv --reuid=1000 --regid=1000 --clear-groups bark-server --addr 0.0.0.0:8080 --data /data
+    healthcheck:
+      # /healthz probe using wget
+      # (the image ships wget; it
+      # has no curl). /healthz is
+      # exempt from basic auth
+      # upstream. Verified live
+      # from a sidecar: exit 0
+      # against the running
+      # server, exit 1 against a
+      # wrong port.
+      test: ["CMD", "/bin/sh", "-c", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; wget -q -T 5 -O /dev/null http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+x-app-meta:
+  web:
+    port: 18310
+    protocol: http
